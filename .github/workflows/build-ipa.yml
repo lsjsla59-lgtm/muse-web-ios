@@ -1,0 +1,62 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download source
+        run: |
+          curl -L --fail -o /tmp/muse-web-ios-source.zip "https://muse.ai/files/1463342223520229/41928342360086310/3ts5gxilfvnl8tll4cvg6ho4/muse-web-ios-source.zip"
+          echo "b0689aab7f2eb9db2805e5eacaf283801c8f2ca93fab7590a92c44ecaaeb4d09  /tmp/muse-web-ios-source.zip" | shasum -a 256 -c -
+          unzip -o /tmp/muse-web-ios-source.zip
+
+      - name: Commit source
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "source already committed"; else git commit -m "Add Muse web wrapper source" && git push; fi
+
+      - name: Generate app icon
+        run: python3 scripts/generate_icon.py
+
+      - name: Build with xcodebuild
+        run: |
+          set -o pipefail
+          xcodebuild -project MuseWeb.xcodeproj -scheme MuseWeb -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        if: success()
+        run: |
+          mkdir -p Payload
+          cp -r "build/Build/Products/Release-iphoneos/MuseWeb.app" Payload/
+          zip -r MuseWeb-unsigned.ipa Payload
+          ls -lh MuseWeb-unsigned.ipa
+          shasum -a 256 MuseWeb-unsigned.ipa
+
+      - name: Create release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" --title "MuseWeb unsigned build ${{ github.run_number }}" --notes "Unsigned IPA. Sign it yourself before installing." MuseWeb-unsigned.ipa
+
+      - name: Report build failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f build.log ]; then tail -n 160 build.log > build-tail.txt; else echo "no build log was produced" > build-tail.txt; fi
+          gh issue create --title "Build failed (run ${{ github.run_number }})" --body-file build-tail.txt
